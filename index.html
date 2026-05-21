@@ -218,3 +218,364 @@
             <div id="tab-container">
                 <button id="tab-search" class="tab-btn active">장소 검색</button>
                 <button id="tab-meet" class="tab-btn">여기서 만나!</button>
+                <button id="tab-eat" class="tab-btn">여기서 먹자!</button>
+            </div>
+
+            <div id="content-search" class="tab-content active">
+                <ul id="places-list" class="results-list">
+                    <li style="text-align: center; color: #6c757d;">검색어가 없습니다.</li>
+                </ul>
+            </div>
+
+            <div id="content-meet" class="tab-content">
+                <div class="info-msg">두 위치의 중간 지점 (200m 내) 문화시설을 찾습니다.</div>
+                <div class="meet-status-box">
+                    <p>📍 <strong>지점 A:</strong> <span id="meet-status-a" style="color:#6c757d;">지도를 클릭하세요.</span></p>
+                    <p>📍 <strong>지점 B:</strong> <span id="meet-status-b" style="color:#6c757d;">지도를 클릭하세요.</span></p>
+                </div>
+                <ul id="meet-culture-list" class="results-list"></ul>
+                <button id="reset-meet-btn" class="reset-btn">위치 다시 찍기</button>
+            </div>
+
+            <div id="content-eat" class="tab-content">
+                <div class="info-msg">두 위치의 중간 지점 (200m 내) 맛집/카페를 찾습니다.</div>
+                <div class="meet-status-box">
+                    <p>📍 <strong>지점 A:</strong> <span id="eat-status-a" style="color:#6c757d;">지도를 클릭하세요.</span></p>
+                    <p>📍 <strong>지점 B:</strong> <span id="eat-status-b" style="color:#6c757d;">지도를 클릭하세요.</span></p>
+                </div>
+                <ul id="eat-food-list" class="results-list"></ul>
+                <button id="reset-eat-btn" class="reset-btn">위치 다시 찍기</button>
+            </div>
+        </div>
+        
+        <div id="map"></div>
+    </div>
+
+    <script type="text/javascript" src="//dapi.kakao.com/v2/maps/sdk.js?appkey=e429e338d7d530fd3adfdfb87281d983&libraries=services&autoload=false"></script>
+    
+    <script>
+        kakao.maps.load(function() {
+            const mapContainer = document.getElementById('map');
+            const defaultPosition = new kakao.maps.LatLng(37.566826, 126.9786567);
+            
+            const mapOptions = {
+                center: defaultPosition,
+                level: 5
+            };
+
+            const map = new kakao.maps.Map(mapContainer, mapOptions);
+            const placesService = new kakao.maps.services.Places();
+            const infoWindow = new kakao.maps.InfoWindow({ zIndex: 1 }); // 공용 인포윈도우 객체
+            
+            // --- 마커 배열 관리 ---
+            let searchMarkers = [];      // 일반 검색용
+            let userMeetMarkers = [];    // 유저가 지도에 찍은 출발지 A, B 마커
+            let dynamicPlaceMarkers = [];// 카테고리로 검색된 문화/식당/카페 마커들
+            let distanceLine = null;     // 두 지점 사이 직선 실선
+
+            // --- 커스텀 마커 이미지 아이콘 설정 ---
+            const iconUrls = {
+                userGps: 'https://t1.daumcdn.net/localimg/localimages/07/2012/img/marker_p.png', // GPS 내위치 (파란핀)
+                culture: 'https://cdn-icons-png.flaticon.com/512/2883/2883911.png',              // 문화시설 (티켓/페스티벌 아이콘)
+                restaurant: 'https://cdn-icons-png.flaticon.com/512/1046/1046771.png',           // 음식점 (식기 아이콘)
+                cafe: 'https://cdn-icons-png.flaticon.com/512/924/924514.png'                    // 카페 (커피잔 아이콘)
+            };
+
+            // --- 앱 시작 시 HTML5 Geolocation 현재 위치(GPS) 표시 ---
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(function(position) {
+                    const lat = position.coords.latitude;
+                    const lon = position.coords.longitude;
+                    const currentPosition = new kakao.maps.LatLng(lat, lon);
+                    
+                    map.setCenter(currentPosition);
+
+                    // GPS 전용 커스텀 마커 생성
+                    const gpsMarkerImage = new kakao.maps.MarkerImage(iconUrls.userGps, new kakao.maps.Size(35, 35));
+                    const myLocationMarker = new kakao.maps.Marker({
+                        position: currentPosition,
+                        map: map,
+                        image: gpsMarkerImage
+                    });
+
+                    // 내 위치 마커 클릭 이벤트
+                    kakao.maps.event.addListener(myLocationMarker, 'click', function() {
+                        infoWindow.setContent('<div class="infowindow-content">📱 <strong>내 현재 위치 (GPS)</strong></div>');
+                        infoWindow.open(map, myLocationMarker);
+                    });
+                });
+            }
+
+            // --- 상태 관리 변수 및 탭 로직 ---
+            let currentMode = 'search'; // 'search', 'meet', 'eat'
+            let meetPoints = [];        // 찍은 두 좌표
+
+            const tabs = {
+                search: document.getElementById('tab-search'),
+                meet: document.getElementById('tab-meet'),
+                eat: document.getElementById('tab-eat')
+            };
+
+            const contents = {
+                search: document.getElementById('content-search'),
+                meet: document.getElementById('content-meet'),
+                eat: document.getElementById('content-eat')
+            };
+
+            tabs.search.addEventListener('click', function() { switchMode('search'); });
+            tabs.meet.addEventListener('click', function() { switchMode('meet'); });
+            tabs.eat.addEventListener('click', function() { switchMode('eat'); });
+
+            function switchMode(mode) {
+                currentMode = mode;
+                infoWindow.close();
+                
+                // 모든 탭 버튼 및 컨텐츠 활성화 초기화
+                Object.keys(tabs).forEach(key => {
+                    tabs[key].classList.remove('active');
+                    contents[key].classList.remove('active');
+                });
+
+                tabs[mode].classList.add('active');
+                contents[mode].classList.add('active');
+
+                // 일반 검색창 제어 및 데이터 리셋
+                if (mode === 'search') {
+                    document.getElementById('keyword').disabled = false;
+                    document.getElementById('search-btn').disabled = false;
+                } else {
+                    document.getElementById('keyword').disabled = true;
+                    document.getElementById('search-btn').disabled = true;
+                    clearSearchMarkers();
+                }
+                clearAllMeetProcessData();
+            }
+
+            // --- 1. 일반 장소 검색 서비스 로직 ---
+            document.getElementById('search-btn').addEventListener('click', executeSearch);
+            document.getElementById('keyword').addEventListener('keypress', function(e) { if (e.key === 'Enter') executeSearch(); });
+
+            function executeSearch() {
+                const keywordInput = document.getElementById('keyword').value;
+                if (!keywordInput.trim()) { alert('검색어를 입력해 주세요!'); return; }
+                switchMode('search');
+                placesService.keywordSearch(keywordInput, searchCallback);
+            }
+
+            function searchCallback(data, status) {
+                if (status === kakao.maps.services.Status.OK) { displaySearchResults(data); } 
+                else { alert('검색 결과가 없습니다.'); }
+            }
+
+            function displaySearchResults(places) {
+                const listContainer = document.getElementById('places-list');
+                const mapBounds = new kakao.maps.LatLngBounds();
+                clearSearchMarkers();
+                listContainer.innerHTML = '';
+
+                for (let i = 0; i < places.length; i++) {
+                    const placePosition = new kakao.maps.LatLng(places[i].y, places[i].x);
+                    const marker = new kakao.maps.Marker({ position: placePosition, map: map });
+                    searchMarkers.push(marker);
+
+                    // 일반 마커 클릭 시 정보창 띄우기
+                    bindMarkerClickEvent(marker, places[i]);
+
+                    const listItem = createPlaceListItem(places[i]);
+                    listItem.onclick = function() {
+                        map.panTo(placePosition);
+                        openInfoWindowAtPlace(marker, places[i]);
+                    };
+                    listContainer.appendChild(listItem);
+                    mapBounds.extend(placePosition);
+                }
+                map.setBounds(mapBounds);
+            }
+
+            function clearSearchMarkers() {
+                searchMarkers.forEach(m => m.setMap(null));
+                searchMarkers = [];
+            }
+
+            // --- 2 & 3. 중간 지점 기반 카테고리 추천 공유 로직 ---
+            
+            // 지도 클릭 통합 감지 리스너
+            kakao.maps.event.addListener(map, 'click', function(mouseEvent) {
+                if (currentMode === 'search' || meetPoints.length >= 2) return;
+
+                const clickedPosition = mouseEvent.latLng;
+                meetPoints.push(clickedPosition);
+
+                // 사용자 클릭 포인트 마커 표시
+                const marker = new kakao.maps.Marker({ position: clickedPosition, map: map });
+                userMeetMarkers.push(marker);
+
+                const suffix = meetPoints.length === 1 ? 'a' : 'b';
+                const textElement = document.getElementById(`${currentMode}-status-${suffix}`);
+                textElement.innerText = `위도:${clickedPosition.getLat().toFixed(3)}, 경도:${clickedPosition.getLng().toFixed(3)} (완료)`;
+                textElement.style.color = '#28a745';
+
+                if (meetPoints.length === 2) {
+                    calculateAndSearchCategory();
+                }
+            });
+
+            // 중간 지점을 계산하고 활성화된 모드에 맞는 카테고리 검색 수행
+            function calculateAndSearchCategory() {
+                const pointA = meetPoints[0];
+                const pointB = meetPoints[1];
+
+                // 직선 연결선 표시
+                distanceLine = new kakao.maps.Polyline({
+                    path: [pointA, pointB], strokeWeight: 3, strokeColor: '#555', strokeOpacity: 0.6, strokeStyle: 'shortdash'
+                });
+                distanceLine.setMap(map);
+
+                // 수학적 중간 지점 구하기
+                const midLat = (pointA.getLat() + pointB.getLat()) / 2;
+                const midLng = (pointA.getLng() + pointB.getLng()) / 2;
+                const midpoint = new kakao.maps.LatLng(midLat, midLng);
+
+                if (currentMode === 'meet') {
+                    // 문화시설 카테고리(CT1) 검색, 반경 200m 요구사항 반영
+                    placesService.categorySearch('CT1', function(data, status) {
+                        handleCategoryResult(data, status, 'meet-culture-list', iconUrls.culture);
+                    }, { location: midpoint, radius: 200 });
+                } else if (currentMode === 'eat') {
+                    // 음식점 카테고리(FD6) 검색, 반경 200m 요구사항 반영
+                    placesService.categorySearch('FD6', function(foodData, foodStatus) {
+                        // 음식점 검색 후 바로 같은 장소에서 카페(CE7)도 함께 검색하여 병합 처리
+                        placesService.categorySearch('CE7', function(cafeData, cafeStatus) {
+                            let totalPlaces = [];
+                            if (foodStatus === kakao.maps.services.Status.OK) totalPlaces = totalPlaces.concat(foodData);
+                            if (cafeStatus === kakao.maps.services.Status.OK) totalPlaces = totalPlaces.concat(cafeData);
+                            
+                            const finalStatus = totalPlaces.length > 0 ? kakao.maps.services.Status.OK : kakao.maps.services.Status.ZERO_RESULT;
+                            handleCategoryResult(totalPlaces, finalStatus, 'eat-food-list', null); // 단일 아이콘이 아니므로 null 전달 후 내부 분기
+                        }, { location: midpoint, radius: 200 });
+                    }, { location: midpoint, radius: 200 });
+                }
+            }
+
+            // 검색 결과를 정제해서 마커와 리스트를 동적으로 표출하는 대형 콜백 처리기
+            function handleCategoryResult(places, status, listId, defaultIconUrl) {
+                const listContainer = document.getElementById(listId);
+                listContainer.innerHTML = '';
+                
+                if (status !== kakao.maps.services.Status.OK || places.length === 0) {
+                    listContainer.innerHTML = '<li style="text-align:center; color:#6c757d;">반경 200m 내에 해당하는 장소가 없습니다.</li>';
+                    return;
+                }
+
+                const mapBounds = new kakao.maps.LatLngBounds();
+                mapBounds.extend(meetPoints[0]);
+                mapBounds.extend(meetPoints[1]);
+
+                places.forEach(place => {
+                    const placePosition = new kakao.maps.LatLng(place.y, place.x);
+                    
+                    // 장소의 종류(음식점/카페/문화시설)에 맞는 적절한 아이콘 주소 매칭 기법
+                    let finalIconUrl = defaultIconUrl;
+                    if (!finalIconUrl) {
+                        finalIconUrl = place.category_group_code === 'CE7' ? iconUrls.cafe : iconUrls.restaurant;
+                    }
+
+                    // 카카오 맵 커스텀 이미지 객체 주입 생성
+                    const markerImage = new kakao.maps.MarkerImage(finalIconUrl, new kakao.maps.Size(34, 34));
+                    const marker = new kakao.maps.Marker({
+                        position: placePosition,
+                        map: map,
+                        image: markerImage
+                    });
+                    dynamicPlaceMarkers.push(marker);
+
+                    // 클릭 이벤트 결합
+                    bindMarkerClickEvent(marker, place);
+
+                    // 왼쪽 UI 리스트 아이템 추가
+                    const listItem = createPlaceListItem(place);
+                    listItem.onclick = function() {
+                        map.panTo(placePosition);
+                        openInfoWindowAtPlace(marker, place);
+                    };
+                    listContainer.appendChild(listItem);
+                    mapBounds.extend(placePosition);
+                });
+
+                map.setBounds(mapBounds);
+            }
+
+            // 장소 정보창 레이아웃 구성 및 열기 공용 캡슐화 함수
+            function openInfoWindowAtPlace(marker, place) {
+                const address = place.road_address_name ? place.road_address_name : place.address_name;
+                const phone = place.phone ? place.phone : '전화번호 정보 없음';
+                
+                // 요구사항: 전화번호, 주소, 리뷰 링크 포함 디자인
+                const htmlContent = `
+                    <div class="infowindow-content">
+                        <h5>🎈 ${place.place_name}</h5>
+                        <p>📍 ${address}</p>
+                        <p class="phone">📞 ${phone}</p>
+                        <hr style="margin:5px 0; border:0; border-top:1px solid #eee;">
+                        <a href="${place.place_url}" target="_blank">💬 카카오맵 상세 정보 & 리뷰 보기</a>
+                    </div>
+                `;
+                infoWindow.setContent(htmlContent);
+                infoWindow.open(map, marker);
+            }
+
+            function bindMarkerClickEvent(marker, place) {
+                kakao.maps.event.addListener(marker, 'click', function() {
+                    openInfoWindowAtPlace(marker, place);
+                });
+            }
+
+            // 동적 Dom 리스트 객체를 생성하여 반환해주는 팩토리 함수
+            function createPlaceListItem(place) {
+                const li = document.createElement('li');
+                const address = place.road_address_name ? place.road_address_name : place.address_name;
+                const phone = place.phone ? place.phone : '전화번호 미등록';
+                
+                li.innerHTML = `
+                    <div>
+                        <h5>${place.place_name}</h5>
+                        <p>주소: ${address}</p>
+                        <p class="phone">📞 ${phone}</p>
+                    </div>
+                `;
+                return li;
+            }
+
+            // 데이터 클리어 액션 바인딩
+            document.getElementById('reset-meet-btn').addEventListener('click', clearAllMeetProcessData);
+            document.getElementById('reset-eat-btn').addEventListener('click', clearAllMeetProcessData);
+
+            function clearAllMeetProcessData() {
+                meetPoints = [];
+                infoWindow.close();
+
+                // UI 안내 문구 원상 복구
+                const modes = ['meet', 'eat'];
+                modes.forEach(m => {
+                    document.getElementById(`${m}-status-a`).innerText = "지도를 클릭하세요.";
+                    document.getElementById(`${m}-status-a`).style.color = '#6c757d';
+                    document.getElementById(`${m}-status-b`).innerText = "지도를 클릭하세요.";
+                    document.getElementById(`${m}-status-b`).style.color = '#6c757d';
+                });
+
+                document.getElementById('meet-culture-list').innerHTML = '';
+                document.getElementById('eat-food-list').innerHTML = '';
+
+                // 지도 상의 기존 잔여 마커 객체 메모리 해제
+                userMeetMarkers.forEach(m => m.setMap(null));
+                userMeetMarkers = [];
+
+                dynamicPlaceMarkers.forEach(m => m.setMap(null));
+                dynamicPlaceMarkers = [];
+
+                if (distanceLine) { distanceLine.setMap(null); distanceLine = null; }
+            }
+        });
+    </script>
+</body>
+</html>
